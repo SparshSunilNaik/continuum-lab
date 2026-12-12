@@ -14,12 +14,13 @@ import { loadConfig } from "../../src/config.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 
-export interface WorkerHandle {
+export interface ChildHandle {
 	pid: number;
 	child: ChildProcess;
 	logs: string[];
 	exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
 }
+export type WorkerHandle = ChildHandle;
 
 export class Lab {
 	readonly dataDir = mkdtempSync(join(tmpdir(), "continuum-lab-"));
@@ -27,12 +28,15 @@ export class Lab {
 	readonly config: ContinuumConfig;
 	readonly workers: WorkerHandle[] = [];
 
-	constructor(options: { enginePort: number; apiPort: number; extraEnv?: Record<string, string> }) {
+	publisher: ChildHandle | undefined;
+
+	constructor(options: { enginePort: number; apiPort: number; publisherPort?: number; extraEnv?: Record<string, string> }) {
 		this.env = {
 			...process.env,
 			CONTINUUM_DATA_DIR: this.dataDir,
 			CONTINUUM_ENGINE_PORT: String(options.enginePort),
 			CONTINUUM_API_PORT: String(options.apiPort),
+			CONTINUUM_PUBLISHER_PORT: String(options.publisherPort ?? options.apiPort + 100),
 			CONTINUUM_ENABLE_FAULTS: "1",
 			...options.extraEnv,
 		};
@@ -42,10 +46,25 @@ export class Lab {
 		process.env = saved;
 	}
 
+	/** The publisher is a separate process with its own lifecycle and SQLite file. */
+	async startPublisher(): Promise<ChildHandle> {
+		this.publisher = await this.#spawn(["publisher"], {}, "publisher_ready");
+		return this.publisher;
+	}
+
 	async startWorker(options: { api?: boolean; env?: Record<string, string> } = {}): Promise<WorkerHandle> {
-		const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", "worker", ...(options.api ? ["--api"] : [])], {
+		if (!this.publisher || this.publisher.child.exitCode !== null || this.publisher.child.signalCode !== null) {
+			if (!this.publisher) await this.startPublisher();
+		}
+		const handle = await this.#spawn(["worker", ...(options.api ? ["--api"] : [])], options.env ?? {}, "worker_ready");
+		this.workers.push(handle);
+		return handle;
+	}
+
+	async #spawn(args: string[], env: Record<string, string>, readyEvent: string): Promise<ChildHandle> {
+		const child = spawn(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], {
 			cwd: ROOT,
-			env: { ...this.env, ...options.env },
+			env: { ...this.env, ...env },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		const logs: string[] = [];
@@ -56,23 +75,21 @@ export class Lab {
 			child.once("exit", (code, signal) => done({ code, signal })),
 		);
 		const deadline = Date.now() + 120_000;
-		while (!logs.some((line) => line.includes('"event":"worker_ready"'))) {
-			if (child.exitCode !== null || child.signalCode !== null) throw new Error(`worker exited during startup:\n${logs.join("\n")}`);
-			if (Date.now() > deadline) throw new Error(`worker not ready in time:\n${logs.join("\n")}`);
+		while (!logs.some((line) => line.includes(`"event":"${readyEvent}"`))) {
+			if (child.exitCode !== null || child.signalCode !== null) throw new Error(`${args[0]} exited during startup:\n${logs.join("\n")}`);
+			if (Date.now() > deadline) throw new Error(`${args[0]} not ready in time:\n${logs.join("\n")}`);
 			await sleep(100);
 		}
-		const handle = { pid: child.pid!, child, logs, exited };
-		this.workers.push(handle);
-		return handle;
+		return { pid: child.pid!, child, logs, exited };
 	}
 
 	/** Real process termination: SIGKILL, no shutdown hooks run. */
-	async kill(worker: WorkerHandle): Promise<void> {
+	async kill(worker: ChildHandle): Promise<void> {
 		process.kill(worker.pid, "SIGKILL");
 		await worker.exited;
 	}
 
-	async stop(worker: WorkerHandle): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+	async stop(worker: ChildHandle): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
 		if (worker.child.exitCode === null && worker.child.signalCode === null) worker.child.kill("SIGTERM");
 		return worker.exited;
 	}
@@ -80,6 +97,7 @@ export class Lab {
 	/** Stops all workers, any engine left on this lab's port, and removes the data directory. */
 	async cleanup(): Promise<void> {
 		for (const worker of this.workers) await this.stop(worker);
+		if (this.publisher) await this.stop(this.publisher);
 		for (const pid of pidsListeningOn(this.config.enginePort)) {
 			try {
 				process.kill(pid, "SIGKILL");

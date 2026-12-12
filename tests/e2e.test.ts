@@ -65,7 +65,7 @@ describe("Continuum end to end", () => {
 		expect(tool?.data).toMatchObject({ outcome: "succeeded", exitCode: 0 });
 		expect((tool?.data as { hostCalls: number }).hostCalls).toBeGreaterThan(0);
 
-		const { operations } = getOperations(lab.config);
+		const { operations } = (await getOperations(lab.config));
 		const op = operations.find((o) => o.idempotencyKey === publishKey("wf-a-normal"));
 		expect(op).toMatchObject({ requestCount: 1, receiptId: (status.result as { receiptId: string }).receiptId });
 	}, 120_000);
@@ -87,7 +87,7 @@ describe("Continuum end to end", () => {
 		expect(withoutId2.workflowId).toBe(withoutId1.workflowId);
 		expect(withoutId2.outcome).toBe("existing");
 		await settled(withoutId1.workflowId);
-		const ops = getOperations(lab.config).operations.filter((o) => o.idempotencyKey === publishKey(withoutId1.workflowId));
+		const ops = (await getOperations(lab.config)).operations.filter((o) => o.idempotencyKey === publishKey(withoutId1.workflowId));
 		expect(ops).toHaveLength(1);
 		expect(ops[0]?.requestCount).toBe(1);
 	}, 120_000);
@@ -117,7 +117,7 @@ describe("Continuum end to end", () => {
 		expect(status.failure).toMatchObject({ stage: "plan" });
 		expect(await attempts("wf-c-exhausted", "plan")).toHaveLength(3);
 		expect(status.stages.find((s) => s.stage === "process")?.status).toBe("pending");
-		expect(getOperations(lab.config).operations.some((o) => o.idempotencyKey === publishKey("wf-c-exhausted"))).toBe(false);
+		expect((await getOperations(lab.config)).operations.some((o) => o.idempotencyKey === publishKey("wf-c-exhausted"))).toBe(false);
 	}, 120_000);
 
 	test("C: invalid model output is terminal and not retried", async () => {
@@ -216,7 +216,7 @@ describe("Continuum end to end", () => {
 		await submit("wf-f-crash", "publish then crash", { crash: { point: "after_publish_commit", attempts: [1] } });
 		expect((await crashing.exited).signal).toBe("SIGKILL");
 		const key = publishKey("wf-f-crash");
-		const committed = getOperations(lab.config, key);
+		const committed = (await getOperations(lab.config, key));
 		expect(committed.operations.filter((o) => o.idempotencyKey === key)).toHaveLength(1);
 
 		worker = await lab.startWorker();
@@ -227,7 +227,7 @@ describe("Continuum end to end", () => {
 		const reconciled = history.find((e) => e.type === "publish_reconciled");
 		expect(reconciled).toMatchObject({ stage: "publish", attempt: 2, pid: worker.pid });
 		expect((await attempts("wf-f-crash", "publish"))[1]?.recovery).toContain("attempt 1 has no recorded outcome");
-		const after = getOperations(lab.config, key);
+		const after = (await getOperations(lab.config, key));
 		const op = after.operations.find((o) => o.idempotencyKey === key);
 		expect(op?.requestCount).toBe(1);
 		expect(after.requests.map((r) => r.outcome)).toEqual(["created"]);
@@ -242,7 +242,7 @@ describe("Continuum end to end", () => {
 		expect(history.find((e) => e.stage === "publish" && e.type === "attempt_failed")).toMatchObject({ attempt: 1, errorCategory: "publish_unavailable", retryable: true });
 		expect(history.find((e) => e.type === "publish_reconciled")).toMatchObject({ attempt: 2 });
 		const key = publishKey("wf-f-uncertain");
-		expect(getOperations(lab.config, key).requests.map((r) => r.outcome)).toEqual(["created"]);
+		expect((await getOperations(lab.config, key)).requests.map((r) => r.outcome)).toEqual(["created"]);
 	}, 120_000);
 
 	test("F: a publisher outage before commit is retried and publishes once", async () => {
@@ -250,14 +250,20 @@ describe("Continuum end to end", () => {
 		const status = await settled("wf-f-outage");
 		expect(status.status).toBe("completed");
 		const key = publishKey("wf-f-outage");
-		expect(getOperations(lab.config, key).requests.map((r) => r.outcome)).toEqual(["unavailable", "created"]);
+		expect((await getOperations(lab.config, key)).requests.map((r) => r.outcome)).toEqual(["unavailable", "created"]);
 	}, 120_000);
 
 	test("cleanup: stopping the worker gracefully exits 0 and leaves no agentOS sidecar running", async () => {
-		const before = sidecarProcesses();
 		const exit = await lab.stop(worker);
 		expect(exit.code).toBe(0);
 		expect(worker.logs.some((line) => line.includes('"event":"worker_stopped"'))).toBe(true);
-		await waitFor(async () => (sidecarProcesses().length === 0 ? true : undefined), 10_000, `sidecars to exit (before: ${before.join("; ")})`);
+		// Sidecars are listed as "pid ppid etime". None may belong to the stopped worker
+		// or be orphaned (re-parented to pid 1); other Continuum instances may run their own.
+		const leftover = () =>
+			sidecarProcesses().filter((line) => {
+				const ppid = line.trim().split(/\s+/)[1];
+				return ppid === String(worker.pid) || ppid === "1";
+			});
+		await waitFor(async () => (leftover().length === 0 ? true : undefined), 10_000, `sidecars of worker ${worker.pid} to exit (${leftover().join("; ")})`);
 	}, 60_000);
 });

@@ -46,17 +46,11 @@ describe("simulated publisher", () => {
 		pub.close();
 	});
 
-	test("failure before commit leaves no record; failure after commit leaves an uncertain but recorded effect", () => {
+	test("an unavailable request is logged without creating an operation record", () => {
 		const pub = new PublisherService(freshPath());
-		pub.injectFaults(req.idempotencyKey, ["fail_before_commit"]);
-		expect(() => pub.publish(req)).toThrow(expect.objectContaining({ category: "publish_unavailable", retryable: true }));
+		pub.recordUnavailable(req.idempotencyKey);
 		expect(pub.lookup(req.idempotencyKey)).toBeUndefined();
-
-		pub.injectFaults(req.idempotencyKey, ["fail_after_commit"]);
-		expect(() => pub.publish(req)).toThrow(expect.objectContaining({ retryable: true }));
-		const reconciled = pub.lookup(req.idempotencyKey);
-		expect(reconciled).toBeDefined();
-		expect(pub.publish(req)).toMatchObject({ deduplicated: true, record: { receiptId: reconciled?.receiptId } });
+		expect(pub.listRequests(req.idempotencyKey).map((r) => r.outcome)).toEqual(["unavailable"]);
 		pub.close();
 	});
 
