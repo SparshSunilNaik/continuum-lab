@@ -15,7 +15,7 @@ Verified on 2026-12-12. Every version is pinned exactly in `package.json` and
 | `zod` | 4.6.7 | MIT | |
 | `@fontsource-variable/plus-jakarta-sans`, `geist-mono` | 5.3.1 | OFL-1.1 | Dashboard fonts, served locally |
 | `playwright` (dev) | 1.66.0 | Apache-2.0 | Browser acceptance tests |
-| Node.js | 26.15.0 (macOS; the only tested platform) | | RivetKit requires `^22.20.0 \|\| >=24.5.0`; `node:sqlite` is built in |
+| Node.js | 26.15.0 (macOS arm64); 24.22.3 (Linux x86_64, CI) | | RivetKit requires `^22.20.0 \|\| >=24.5.0`; `node:sqlite` is built in |
 
 **Package selection:**
 - `@rivet-dev/agentos` `latest` is the client for agentOS's hosted Rust actor,
@@ -58,7 +58,8 @@ Source paths are relative to `rivetkit-typescript/packages/` (or `engine/package
 
 - **Versions:** `@rivetkit/workflow-engine` and `rivetkit` 3.1.3. This is npm's
   current stable release, and `main` is still `v3.1.3`. Node 26.15.0, macOS
-  arm64. Linux was not tested.
+  arm64. On Linux (CI) the standalone reproductions were not run, but
+  Continuum's guard test observed the same re-entry.
 - **Documented intent:**
   - `workflow-engine/docs/retries.md`: "Use `CriticalError` … for failures that
     should not retry."

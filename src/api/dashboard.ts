@@ -266,7 +266,7 @@ export class DashboardModel {
 				zod: version("zod"),
 				node: process.version,
 			},
-			platform: { os: platform(), release: release(), arch: arch(), supported: "Tested on macOS arm64 only. Linux is not yet validated (upstream binaries exist); Windows is unsupported by upstream binaries" },
+			platform: { os: platform(), release: release(), arch: arch(), supported: "Tested on macOS arm64 (Node 26) and Linux x86_64 (Ubuntu 26.04, Node 24, CI). Windows is unsupported by upstream binaries" },
 			persistence: {
 				dataDir: this.config.dataDir,
 				rivetStorage: this.config.rivetStoragePath,

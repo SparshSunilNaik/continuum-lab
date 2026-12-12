@@ -18,7 +18,9 @@ No scenario touches a real external system.
 Run: `pnpm lab:all` against `pnpm demo` on macOS 27.2.1 arm64 with Node 26.15.0,
 2026-12-12. Final code, fresh data directory. 13/13 matched expectations. A
 second run in Session 08, from a fresh clone of the repository, also matched
-13/13.
+13/13. On Linux (GitHub Actions run 48965479704) the scenarios were exercised
+by the test suite (`e2e.test.ts`, `chaos.test.ts`, `supervisor.test.ts`), and all
+passed; `pnpm lab:all` itself was not run on Linux.
 
 Column meanings:
 - **Attempts** is per stage, in the order plan, retrieve, process, report,

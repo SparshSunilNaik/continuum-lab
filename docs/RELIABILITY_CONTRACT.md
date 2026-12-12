@@ -123,6 +123,12 @@ median (min–max) over 5 trials:
   heartbeat explanation is a hypothesis. The trials kill the worker first, and
   there it is the usual 12.2 s.
 
-**Summary:** after a worker crash, a workflow resumes **12.4–15.6 s** later. At
+**Linux** (GitHub Actions, Ubuntu 26.04.1, Node 24.22.3, 5 trials per
+scenario): kill to completion took a median of 14,755 / 15,298 / 15,264 ms
+(range 13,202–15,588), and the engine's loss decision came at about 12.1 s.
+Details and the platform comparison are in VALIDATION.md.
+
+**Summary:** after a worker crash, a workflow resumes **12.4–15.6 s** later
+(macOS; 13.2–15.6 s on Linux). At
 least 12.2 s of that is the engine's loss decision; the rest depends on request
 routing. Killing the engine before the worker raises it to about 20 s.

@@ -105,8 +105,9 @@ response).
 
 ## Recovery latency
 
-After a worker crash, a workflow resumes **12.4–15.6 s** later on macOS; it is
-**about 20 s** if the engine is killed before the worker. The breakdown:
+After a worker crash, a workflow resumes **12.4–15.6 s** later on macOS and
+**13.2–15.6 s** later on Linux. On macOS it is **about 20 s** if the engine is
+killed before the worker. The breakdown:
 
 - **The engine notices the dropped connection within about 20 ms.** The
   replacement worker is ready in about 0.4 s (2.4 s with a new engine). Neither
@@ -183,7 +184,7 @@ current stable release):
 | Engine only (`spikes/workflow-engine-critical-rerun.mjs`): no actors, no processes, the workflow re-run 3× on the same in-memory driver state | `step` + `CriticalError`, default `maxRetries`: **3 executions in 3 runs** (expected 1). `tryStep`, `maxRetries` 3: 3. With `maxRetries: 0`: 1. Identical across 5 repeats. |
 | RivetKit actor (`spikes/rivet-critical-replay.ts`, `critical-replay-trials.ts`), clean worker shutdown (SIGTERM) then a new worker | re-executed in **5/5** trials; the failure was recorded once in each |
 | Same, worker SIGKILL then a new worker | re-executed in **5/5** trials |
-| Linux | **not tested.** Linux CI was not run this release, see [VALIDATION.md](VALIDATION.md) |
+| Linux (CI, Ubuntu 26.04.1, Node 24.22.3) | the standalone reproductions were not run; the Continuum guard test passed by observing the engine re-enter a terminally failed stage, which is the same behaviour ([VALIDATION.md](VALIDATION.md)) |
 
 **Not an application misuse.** The reproductions use only documented APIs, in
 the documented way (`ctx.step` or `ctx.tryStep` with `CriticalError`, like the

@@ -96,14 +96,52 @@ trigger. It runs on `ubuntu-latest` with Node 24 and pnpm 10.13.1, with a
 - a check that fails if any Continuum-owned process survives;
 - an artefact upload.
 
-**Status: not run. Linux is not validated.** The account's Actions usage could
-not be checked (the gh token lacks the `user` scope), and the owner chose not to
-start a run, to avoid any cost uncertainty. No local Linux environment
-(container runtime) was available either. To run it:
-`gh workflow run ci -R SparshSunilNaik/continuum-lab`.
+**Status: passed.** [Run 48965479704](https://github.com/SparshSunilNaik/continuum-lab/actions/runs/48965479704) on commit `d0a58da` (the
+release candidate), 2026-12-12, 10:52–11:02 UTC (9.5 min).
 
-The lockfile resolves the Linux native packages (x64 and arm64) for the engine
-CLI, RivetKit's native module and the agentOS sidecar. **Expected difference,
-to verify:** the engine's parent-death signal is Linux-only, so a SIGKILLed
-worker may not leave an orphaned engine on Linux. The supervisor handles both
-cases.
+| Item | Result |
+|---|---|
+| Environment | Ubuntu 26.04.1 LTS, Linux 7.0.0-1020-azure x86_64, 2 vCPU, Node v24.22.3, pnpm 10.13.1 |
+| Frozen install, type checks (server and dashboard), `node --check` | pass |
+| Unit tests | 19/19 (4 files) |
+| Integration, end-to-end, chaos, supervisor and browser tests | 52/52 (6 files, 196 s) |
+| **Total** | **71/71**, 0 failed, 0 skipped |
+| Browser acceptance (Playwright Chromium) | pass: lab scenario through the UI to the evidence trace; keyboard opening; lab disabled without faults |
+| Recovery trials | 15/15 completed (see below) |
+| Process cleanup check | `remaining: none` |
+
+**Failure scenarios on Linux** are covered by the test suite rather than
+`pnpm lab:all`:
+- A–F, the full restart and the cleanup check (`e2e.test.ts`);
+- B, D, E, I, J, L, the replay guard and recovery with no client
+  (`chaos.test.ts`);
+- a supervisor-driven crash recovery (`supervisor.test.ts`).
+
+All passed.
+
+**Recovery trials, Linux** (ms after kill; median, then range):
+
+| Phase | Crash after publish | External kill mid-stage | Worker + engine killed |
+|---|---|---|---|
+| Replacement worker ready | 4,190 (2,825–4,348) | 3,344 (2,346–4,260) | 4,196 (2,813–4,306) |
+| Engine declares the worker gone | 12,110 (12,081–12,493) | 12,065 (12,055–12,152) | 12,099 (12,015–12,121) |
+| Gone → actor woken | 2,629 (1,051–3,059) | 3,046 (1,048–3,068) | 3,042 (2,361–3,054) |
+| Kill → workflow completed | 14,755 (13,202–15,588) | 15,298 (13,404–15,577) | 15,264 (14,676–15,365) |
+
+**Linux compared with macOS:**
+- **Same:**
+  - the engine's loss decision (about 12.1 s on Linux, 12.2 s on macOS);
+  - the residual of about 3 s, sometimes about 1 s on Linux;
+  - the total recovery time (15.3–15.5 s median on macOS, 14.8–15.3 s on
+    Linux).
+- **Different:** after a worker-only SIGKILL, the replacement worker was ready
+  in about 0.4 s on macOS (it reuses the orphaned engine) but 2.3–4.3 s on Linux,
+  where the old engine logged no disconnect. Both observations are consistent
+  with the engine exiting with the worker (its parent-death signal is
+  Linux-only), so the replacement starts a new engine. This is inferred, not
+  observed directly. Recovery time is unaffected, because the engine's loss
+  decision dominates.
+- **CriticalError re-entry:** the chaos test that waits for
+  `terminal_failure_replay_blocked` passed on Linux. That event fires only when
+  the engine re-enters a terminally failed stage, so the upstream behaviour also
+  occurs on Linux. The standalone reproductions were run on macOS only.

@@ -8,8 +8,8 @@ show what survives, what runs again, what is reconciled, and how long recovery
 takes.
 
 **Status: experimental engineering reference, not a production system.** Tested
-on macOS arm64 only; Linux is not yet validated. Continuum is independent and
-not affiliated with Rivet.
+on macOS arm64 and on Linux x86_64 (Ubuntu 26.04 on GitHub Actions). Continuum
+is independent and not affiliated with Rivet.
 
 ![Recovery after a real worker SIGKILL: the publish committed, the worker died, a new worker reconciled the existing receipt](docs/screenshots/crash-recovery-excerpt.png)
 
@@ -96,22 +96,30 @@ fresh clone of this repository. Details and per-scenario numbers: [docs/FAILURE_
 - **Terminal failures stay terminal.** Continuum guards this itself; see the
   finding below.
 - **Not guaranteed:** production readiness, exactly-once execution, more than
-  one worker, durability across power loss, or Linux behaviour.
+  one worker, durability across power loss, or platforms other than the two
+  tested.
 
 Full contract: [docs/RELIABILITY_CONTRACT.md](docs/RELIABILITY_CONTRACT.md).
 
 ## Measured recovery
 
-After a worker SIGKILL, the workflow resumes **12.4–15.6 s** later on macOS
-(5 trials per scenario plus supervised runs). It takes **about 20 s** if the
-engine is killed before the worker.
+After a worker SIGKILL, the workflow resumes **12.4–15.6 s** later on macOS and
+**13.2–15.6 s** later on Linux (5 trials per scenario per platform, plus
+supervised runs on macOS). On macOS it takes **about 20 s** if the engine is
+killed before the worker.
 
-| Phase (median, ms after kill) | Worker crash after publish | Worker + engine killed |
-|---|---|---|
-| Engine notices the disconnect | 15 | 18 |
-| Replacement worker ready | 393 | 2,361 |
-| Engine declares the worker gone | 12,197 | 12,174 |
-| Workflow completed | 15,310 | 15,479 |
+| Phase (median, ms after kill) | macOS: crash after publish | Linux: crash after publish | macOS: worker + engine killed | Linux: worker + engine killed |
+|---|---|---|---|---|
+| Replacement worker ready | 393 | 4,190 | 2,361 | 4,196 |
+| Engine declares the worker gone | 12,197 | 12,110 | 12,174 | 12,099 |
+| Workflow completed | 15,310 | 14,755 | 15,479 | 15,264 |
+
+On macOS, a killed worker leaves its engine running and the replacement reuses
+it, so the replacement is ready in about 0.4 s. On Linux, the replacement took
+2.3–4.3 s, and the old engine logged no disconnect. Both are consistent with
+the engine dying with the worker (the engine's parent-death signal is
+Linux-only), so a new engine starts. The engine's loss decision lands at about
+12.1–12.2 s on both platforms.
 
 - **Confirmed (source):** the engine waits `node_lost_threshold` (7 s, set by
   RivetKit's local-engine launcher) plus a constant 5 s margin before moving a
@@ -131,7 +139,8 @@ engine is killed before the worker.
   again when the workflow re-runs on its persisted state, if attempts ≤
   `maxRetries` (default 3). It reproduced at engine level with no actors (5/5
   repeats) and with RivetKit actors after a clean shutdown (5/5) and after a
-  SIGKILL (5/5). Reproductions are in `spikes/`, and the evidence is in
+  SIGKILL (5/5), on macOS. On Linux, the guard test observed the engine
+  re-entering a terminally failed stage. Reproductions are in `spikes/`, and the evidence is in
   [docs/ENGINEERING_NOTES.md](docs/ENGINEERING_NOTES.md#the-criticalerror-finding).
 - **Recovery needs a request.** A one-shot recovery sweep could time out before
   the engine moved the actor. Continuum's sweep now retries, and a test proves
@@ -149,8 +158,9 @@ engine is killed before the worker.
 - **macOS arm64, Node 26.15.0:** 71 tests in 10 files (unit, real-process
   integration, chaos, supervisor and Playwright browser tests), all passing in
   the final runs.
-- **Linux: not validated.** The CI workflow is in `.github/workflows/ci.yml`
-  (manual trigger) but has not been run.
+- **Linux x86_64 (Ubuntu 26.04.1, Node 24.22.3), GitHub Actions:** 71/71 tests
+  passed, recovery trials ran, and no Continuum process remained.
+  [Run 48965479704](https://github.com/SparshSunilNaik/continuum-lab/actions/runs/48965479704).
 
 Details: [docs/VALIDATION.md](docs/VALIDATION.md).
 
