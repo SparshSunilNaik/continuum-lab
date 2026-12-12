@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-accent="cobalt">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Continuum</title>
+		<link rel="stylesheet" href="/vendor/fonts/plus-jakarta-sans/index.css" />
+		<link rel="stylesheet" href="/vendor/fonts/geist-mono/index.css" />
+		<link rel="stylesheet" href="/signature.css" />
+		<link rel="stylesheet" href="/styles.css" />
+		<script type="module" src="/app.js"></script>
+	</head>
+	<body>
+		<a class="skip-link" href="#main">Skip to content</a>
+		<div class="shell">
+			<nav class="sidebar" aria-label="Sections">
+				<div class="product">
+					<span class="text-panel">Continuum</span>
+					<span class="text-caption">Reliability laboratory</span>
+				</div>
+				<ul class="nav">
+					<li><a href="#/overview" data-nav="overview">Overview</a></li>
+					<li><a href="#/workflows" data-nav="workflows">Workflows</a></li>
+					<li><a href="#/lab" data-nav="lab">Laboratory</a></li>
+					<li><a href="#/publisher" data-nav="publisher">Publisher</a></li>
+					<li><a href="#/system" data-nav="system">System</a></li>
+				</ul>
+				<div class="sidebar-foot">
+					<div id="process-status" class="process-status" aria-live="polite"></div>
+					<button type="button" id="theme-toggle" class="button button-ghost button-sm">Light appearance</button>
+				</div>
+			</nav>
+			<main id="main" class="workspace" tabindex="-1">
+				<div id="banner" class="banner" role="status" hidden></div>
+				<div id="view" aria-live="off"></div>
+			</main>
+		</div>
+	</body>
+</html>
