@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { retryable, terminal } from "../workflow/errors.js";
+import { terminal } from "../workflow/errors.js";
 
 /**
  * Simulated external report-publishing service.
@@ -46,13 +46,6 @@ export interface RequestLogEntry {
 	outcome: "created" | "deduplicated" | "conflict" | "unavailable";
 }
 
-/**
- * Publisher fault points. `fail_before_commit` makes no change and reports
- * the service as unavailable. `fail_after_commit` commits the record and then
- * reports failure, so the caller cannot tell whether the effect happened.
- */
-export type PublisherFault = "fail_before_commit" | "fail_after_commit";
-
 /** Hash of the canonical JSON payload; used to detect key reuse with a different payload. */
 export function payloadSha256(document: unknown): string {
 	return createHash("sha256").update(JSON.stringify(document)).digest("hex");
@@ -60,7 +53,6 @@ export function payloadSha256(document: unknown): string {
 
 export class PublisherService {
 	readonly #db: DatabaseSync;
-	readonly #faults = new Map<string, PublisherFault[]>();
 
 	constructor(readonly path: string) {
 		if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
@@ -86,9 +78,9 @@ export class PublisherService {
 		`);
 	}
 
-	/** Queue faults for the next requests that carry `idempotencyKey`. */
-	injectFaults(idempotencyKey: string, faults: PublisherFault[]): void {
-		this.#faults.set(idempotencyKey, [...faults]);
+	/** Logs a request the service refused before touching any operation record. */
+	recordUnavailable(idempotencyKey: string): void {
+		this.#insertLog(idempotencyKey, new Date().toISOString(), "unavailable");
 	}
 
 	publish(request: PublishRequest): PublishResult {
@@ -97,14 +89,10 @@ export class PublisherService {
 		}
 		const payloadJson = JSON.stringify(request.document);
 		const payloadHash = payloadSha256(request.document);
-		const fault = this.#faults.get(request.idempotencyKey)?.shift();
 		const now = new Date().toISOString();
 
-		if (fault === "fail_before_commit") {
-			this.#log(request.idempotencyKey, now, "unavailable");
-			throw retryable("publish_unavailable", "injected publisher outage before commit");
-		}
-
+		// The whole read-check-write runs synchronously inside one IMMEDIATE
+		// transaction, so concurrent requests for one key cannot both insert.
 		this.#db.exec("BEGIN IMMEDIATE");
 		let result: PublishResult;
 		try {
@@ -137,10 +125,6 @@ export class PublisherService {
 		} catch (error) {
 			if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
 			throw error;
-		}
-
-		if (fault === "fail_after_commit") {
-			throw retryable("publish_unavailable", "injected publisher failure after commit (result uncertain)");
 		}
 		return result;
 	}
@@ -185,9 +169,6 @@ export class PublisherService {
 		this.#db.prepare("INSERT INTO requests (idempotency_key, received_at, outcome) VALUES (?, ?, ?)").run(key, at, outcome);
 	}
 
-	#log(key: string, at: string, outcome: RequestLogEntry["outcome"]): void {
-		this.#insertLog(key, at, outcome);
-	}
 }
 
 type Row = Record<string, unknown>;

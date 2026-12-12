@@ -36,23 +36,25 @@ export const workflowIndex = actor({
 		register: async (c, request: { workflowId: string; task: Task; faults: FaultPlan | null }): Promise<{ outcome: RegisterOutcome; workflow: IndexedWorkflow }> => {
 			const task = TaskSchema.parse(request.task);
 			const sha = taskSha256(task);
-			const existing = await c.db.execute<Record<string, string>>("SELECT * FROM workflows WHERE workflow_id = ?", request.workflowId);
-			if (existing[0]) {
-				if (existing[0].task_sha256 !== sha) {
-					throw new UserError(`workflow ${request.workflowId} already exists with a different task`, { code: "workflow_conflict" });
-				}
-				return { outcome: "existing", workflow: toIndexed(existing[0]) };
-			}
+			// Insert-if-absent in one statement, then read back: concurrent register calls
+			// for the same id cannot both create it, whatever their interleaving.
 			const submittedAt = new Date().toISOString();
-			await c.db.execute(
-				"INSERT INTO workflows (workflow_id, task_json, faults_json, task_sha256, submitted_at) VALUES (?, ?, ?, ?, ?)",
+			// RETURNING yields a row only if this call inserted it.
+			const inserted = await c.db.execute(
+				"INSERT INTO workflows (workflow_id, task_json, faults_json, task_sha256, submitted_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(workflow_id) DO NOTHING RETURNING workflow_id",
 				request.workflowId,
 				JSON.stringify(task),
 				request.faults ? JSON.stringify(request.faults) : null,
 				sha,
 				submittedAt,
 			);
-			return { outcome: "created", workflow: { workflowId: request.workflowId, task, faults: request.faults, taskSha256: sha, submittedAt } };
+			const rows = await c.db.execute<Record<string, string>>("SELECT * FROM workflows WHERE workflow_id = ?", request.workflowId);
+			const stored = rows[0];
+			if (!stored) throw new Error(`workflow ${request.workflowId} was not stored`);
+			if (stored.task_sha256 !== sha) {
+				throw new UserError(`workflow ${request.workflowId} already exists with a different task`, { code: "workflow_conflict" });
+			}
+			return { outcome: inserted.length === 1 ? "created" : "existing", workflow: toIndexed(stored) };
 		},
 		list: async (c): Promise<IndexedWorkflow[]> => {
 			const rows = await c.db.execute<Record<string, string>>("SELECT * FROM workflows ORDER BY submitted_at, workflow_id");

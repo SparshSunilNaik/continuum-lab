@@ -29,38 +29,70 @@ function send(response: ServerResponse, status: number, body: unknown): void {
 	response.end(`${JSON.stringify(body, null, 2)}\n`);
 }
 
-export function startApi(config: ContinuumConfig, client: ContinuumClient): Promise<Server> {
-	const server = createServer(async (request, response) => {
+export function sendJson(response: ServerResponse, status: number, body: unknown): void {
+	send(response, status, body);
+}
+export { readJson };
+
+/**
+ * The JSON routes of the local API. Returns false when the path is not one of
+ * them, so a caller (the supervisor) can add more routes around it.
+ */
+export function createApiHandler(config: ContinuumConfig, client: ContinuumClient) {
+	return async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
 		const url = new URL(request.url ?? "/", `http://${config.apiHost}`);
 		const parts = url.pathname.split("/").filter(Boolean);
 		try {
 			if (request.method === "GET" && url.pathname === "/health") {
 				const result = await health(config, client);
-				return send(response, result.ok ? 200 : 503, result);
+				send(response, result.ok ? 200 : 503, result);
+				return true;
 			}
 			if (parts[0] === "workflows" && parts.length === 1) {
-				if (request.method === "GET") return send(response, 200, await listWorkflows(client));
+				if (request.method === "GET") {
+					send(response, 200, await listWorkflows(client));
+					return true;
+				}
 				if (request.method === "POST") {
 					const body = (await readJson(request)) as Record<string, unknown>;
 					if ("faults" in body) throw new ApiError(403, "fault plans are not accepted over HTTP");
 					const created = await createWorkflow(client, { task: body.task, workflowId: body.workflowId as string | undefined }, { faultsEnabled: false });
-					return send(response, created.outcome === "created" ? 201 : 200, created);
+					send(response, created.outcome === "created" ? 201 : 200, created);
+					return true;
 				}
 			}
 			if (request.method === "GET" && parts[0] === "workflows" && parts[1]) {
-				if (parts.length === 2) return send(response, 200, await getWorkflow(client, parts[1]));
-				if (parts[2] === "history" && parts.length === 3) return send(response, 200, await getHistory(client, parts[1]));
-				if (parts[2] === "stages" && parts[3] && parts.length === 4) return send(response, 200, await getStageOutput(client, parts[1], parts[3]));
+				if (parts.length === 2) {
+					send(response, 200, await getWorkflow(client, parts[1]));
+					return true;
+				}
+				if (parts[2] === "history" && parts.length === 3) {
+					send(response, 200, await getHistory(client, parts[1]));
+					return true;
+				}
+				if (parts[2] === "stages" && parts[3] && parts.length === 4) {
+					send(response, 200, await getStageOutput(client, parts[1], parts[3]));
+					return true;
+				}
 			}
 			if (request.method === "GET" && url.pathname === "/operations") {
-				return send(response, 200, getOperations(config, url.searchParams.get("key") ?? undefined));
+				send(response, 200, await getOperations(config, url.searchParams.get("key") ?? undefined));
+				return true;
 			}
-			throw new ApiError(404, `no route for ${request.method} ${url.pathname}`);
+			return false;
 		} catch (error) {
 			const status = error instanceof ApiError ? error.status : 500;
 			if (status === 500) log("api_error", { path: url.pathname, error: String(error) });
 			send(response, status, { error: error instanceof Error ? error.message : String(error) });
 		}
+		return true;
+	};
+}
+
+export function startApi(config: ContinuumConfig, client: ContinuumClient): Promise<Server> {
+	const handle = createApiHandler(config, client);
+	const server = createServer(async (request, response) => {
+		if (!(await handle(request, response))) send(response, 404, { error: `no route for ${request.method} ${request.url}` });
 	});
 	return new Promise((resolve, reject) => {
 		server.once("error", reject);

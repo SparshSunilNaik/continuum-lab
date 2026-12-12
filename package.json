@@ -4,12 +4,14 @@
   "private": true,
   "description": "Local-first durable agent execution and reliability laboratory built on RivetKit and agentOS",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "engines": {
     "node": "^22.20.0 || >=24.5.0"
   },
   "packageManager": "pnpm@10.13.1",
   "dependencies": {
+    "@fontsource-variable/geist-mono": "5.3.1",
+    "@fontsource-variable/plus-jakarta-sans": "5.3.1",
     "@rivet-dev/agentos-core": "0.4.9",
     "@rivetkit/workflow-engine": "3.1.3",
     "rivetkit": "3.1.3",
@@ -17,18 +19,27 @@
   },
   "devDependencies": {
     "@types/node": "26.6.12",
+    "playwright": "1.66.0",
     "tsx": "4.23.15",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   },
   "scripts": {
-    "dev": "node --import tsx src/cli.ts worker --api",
+    "dev": "node --import tsx src/cli.ts up",
     "worker": "node --import tsx src/cli.ts worker",
     "cli": "node --import tsx src/cli.ts",
-    "demo": "node --import tsx scripts/demo.ts",
+    "demo": "node --import tsx src/cli.ts up --demo",
     "typecheck": "tsc -p .",
     "test": "vitest run",
-    "test:unit": "vitest run tests/model.test.ts tests/publisher.test.ts tests/domain.test.ts",
-    "test:integration": "vitest run tests/tool.test.ts tests/api.test.ts tests/e2e.test.ts"
+    "test:unit": "vitest run tests/model.test.ts tests/publisher.test.ts tests/domain.test.ts tests/dashboard-model.test.ts",
+    "test:integration": "vitest run tests/tool.test.ts tests/api.test.ts tests/publisher-process.test.ts tests/e2e.test.ts tests/chaos.test.ts tests/supervisor.test.ts",
+    "up": "node --import tsx src/cli.ts up",
+    "down": "node --import tsx src/cli.ts down",
+    "status": "node --import tsx src/cli.ts status",
+    "walkthrough": "node --import tsx scripts/walkthrough.ts",
+    "trials": "node --import tsx scripts/recovery-trials.ts",
+    "typecheck:dashboard": "tsc -p tsconfig.dashboard.json",
+    "lab:all": "node --import tsx scripts/lab-run-all.ts",
+    "screenshots": "node --import tsx scripts/screenshots.ts"
   }
 }

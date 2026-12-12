@@ -43,7 +43,15 @@ export const DEFAULT_TOOL_LIMITS: ToolLimits = {
 	heapLimitMb: 64,
 };
 
+/**
+ * Continuum's own bound on the serialized tool input. Enforced before a VM is
+ * created. (agentOS-core 0.4.9 did not apply limits.resources.maxProcessEnvBytes
+ * to the environment of a top-level javascript.execute; see UPSTREAM_INTEGRATION.md.)
+ */
+export const MAX_TOOL_INPUT_BYTES = 1024 * 1024;
+
 export interface ToolRunReport {
+	inputBytes: number;
 	vmCreateMs: number;
 	executionMs: number;
 	hostCalls: number;
@@ -82,16 +90,29 @@ console.log(${JSON.stringify(RESULT_MARKER)} + JSON.stringify(result));
 export interface ExtractFindingsInput {
 	queries: string[];
 	sourceIds: string[];
+	/** Supplementary fixture text (large-argument scenario); counted, not analysed. */
+	supplement?: string;
 }
 
 export async function runExtractFindings(
 	input: ExtractFindingsInput,
-	options: { limits?: ToolLimits; fault?: ToolFault } = {},
+	options: {
+		limits?: ToolLimits;
+		fault?: ToolFault;
+		/** Called on the host while the guest is waiting on `sources.read` (VM active). */
+		onHostCall?: (count: number) => Promise<void>;
+	} = {},
 ): Promise<{ findings: Findings; report: ToolRunReport }> {
 	const limits = options.limits ?? DEFAULT_TOOL_LIMITS;
 	const unknown = input.sourceIds.filter((id) => !sourceIds().includes(id));
 	if (unknown.length > 0) {
 		throw terminal("invalid_input", `unknown source ids: ${unknown.join(", ")}`);
+	}
+
+	const serialized = JSON.stringify(input);
+	const inputBytes = Buffer.byteLength(serialized);
+	if (inputBytes > MAX_TOOL_INPUT_BYTES) {
+		throw terminal("invalid_input", `tool input is ${inputBytes} bytes, over the ${MAX_TOOL_INPUT_BYTES}-byte tool input limit`);
 	}
 
 	let hostCalls = 0;
@@ -108,8 +129,9 @@ export async function runExtractFindings(
 			sources: {
 				read: {
 					inputSchema: z.object({ id: z.string() }).describe("Read one bundled fixture document by id"),
-					execute: ({ id }: { id: string }) => {
+					execute: async ({ id }: { id: string }) => {
 						hostCalls++;
+						await options.onHostCall?.(hostCalls);
 						const doc = readSource(id);
 						if (!doc) throw new Error(`unknown source ${id}`);
 						return doc;
@@ -125,7 +147,7 @@ export async function runExtractFindings(
 		const result = await vm.javascript.execute(EXTRACT_FINDINGS_SOURCE, {
 			timeoutMs: limits.timeoutMs,
 			env: {
-				CONTINUUM_TOOL_INPUT: JSON.stringify(input),
+				CONTINUUM_TOOL_INPUT: serialized,
 				CONTINUUM_TOOL_FAULT: options.fault ?? "",
 			},
 			output: { capture: "all" },
@@ -133,6 +155,7 @@ export async function runExtractFindings(
 		const executionMs = performance.now() - execStarted;
 		const raw = result as typeof result & { outcome?: string; error?: { code?: string; message?: string } };
 		const report: ToolRunReport = {
+			inputBytes,
 			vmCreateMs: Math.round(vmCreateMs),
 			executionMs: Math.round(executionMs),
 			hostCalls,

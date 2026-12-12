@@ -53,12 +53,14 @@ export interface WorkflowEvent {
 
 type Db = { execute: <R extends Record<string, unknown> = Record<string, unknown>>(sql: string, ...args: unknown[]) => Promise<R[]> };
 
-const STAGE_POLICY: Record<StageName, { maxAttempts: number; timeoutMs: number }> = {
-	plan: { maxAttempts: 3, timeoutMs: 30_000 },
-	retrieve: { maxAttempts: 2, timeoutMs: 10_000 },
-	process: { maxAttempts: 3, timeoutMs: 60_000 },
-	report: { maxAttempts: 3, timeoutMs: 30_000 },
-	publish: { maxAttempts: 4, timeoutMs: 30_000 },
+const STAGE_POLICY: Record<StageName, { maxAttempts: number; timeoutMs: number; backoffBaseMs: number; backoffMaxMs: number }> = {
+	plan: { maxAttempts: 3, timeoutMs: 30_000, backoffBaseMs: 50, backoffMaxMs: 400 },
+	retrieve: { maxAttempts: 2, timeoutMs: 10_000, backoffBaseMs: 50, backoffMaxMs: 400 },
+	process: { maxAttempts: 3, timeoutMs: 60_000, backoffBaseMs: 50, backoffMaxMs: 400 },
+	report: { maxAttempts: 3, timeoutMs: 30_000, backoffBaseMs: 50, backoffMaxMs: 400 },
+	// Publishing waits on another process, so it gets more attempts and a wider
+	// backoff (about 7.75 s across 6 attempts) to ride out a publisher restart.
+	publish: { maxAttempts: 6, timeoutMs: 30_000, backoffBaseMs: 250, backoffMaxMs: 2_000 },
 };
 
 export const PUBLISH_KEY_VERSION = "v1";
@@ -156,6 +158,21 @@ async function runAttempt<T>(database: Db, workflowId: string, faults: FaultPlan
 			? `attempt ${lastStarted} has no recorded outcome; it was interrupted (for example by a worker crash) and is being re-executed`
 			: undefined;
 
+	// Mitigation for an upstream behaviour (docs/UPSTREAM_INTEGRATION.md, finding 1):
+	// RivetKit 3.1.3 re-executes a step that failed with CriticalError when the
+	// actor restarts, as long as its attempts have not exceeded maxRetries. A
+	// stage recorded as failed is terminal here, so its body is never run again.
+	const stored = await database.execute<{ status: string }>("SELECT status FROM stages WHERE stage = ?", stage);
+	if (stored[0]?.status === "failed") {
+		await recordEvent(database, workflowId, {
+			stage,
+			type: "terminal_failure_replay_blocked",
+			outcome: "failed",
+			message: "the workflow engine re-entered a terminally failed stage after a restart; the stage body was not re-executed",
+		});
+		throw new CriticalError(`stage ${stage} already failed terminally`);
+	}
+
 	if (attempt > policy.maxAttempts) {
 		await recordEvent(database, workflowId, { stage, attempt, type: "attempt_budget_exhausted", outcome: "failed", errorCategory: "internal", retryable: false, recovery });
 		throw new CriticalError(`stage ${stage} exhausted its durable budget of ${policy.maxAttempts} attempts`);
@@ -190,7 +207,7 @@ function model(faults: FaultPlan): DeterministicModelProvider {
 	return new DeterministicModelProvider({
 		responders: RESPONDERS,
 		faults: faults.model ?? [],
-		delayMs: services().config.modelDelayMs,
+		delayMs: faults.modelDelayMs ?? services().config.modelDelayMs,
 		chunkSize: 48,
 	});
 }
@@ -217,7 +234,16 @@ export const researchWorkflow = actor({
 		await recordEvent(c.db, input.workflowId, { type: "workflow_created", data: { task: input.task, faultsInjected: input.faults !== null } });
 	},
 
+	// Every actor start (first start and every wake after a restart or sleep).
+	// Recorded durably so recoveries are visible in the execution history.
+	onWake: async (c) => {
+		const input = await getMeta<WorkflowInput>(c.db, "input");
+		if (input) await recordEvent(c.db, input.workflowId, { type: "actor_woken" });
+	},
+
 	run: workflow(async (ctx) => {
+		// Runs on every (re)entry, including replays after a restart; not a step.
+		log("workflow_run_entered", { actorKey: ctx.key });
 		const input = await ctx.step("load-input", async (s) => {
 			const stored = await getMeta<WorkflowInput>(s.db, "input");
 			if (!stored) throw new CriticalError("workflow input missing");
@@ -232,8 +258,8 @@ export const researchWorkflow = actor({
 			return ctx.tryStep<T>({
 				name,
 				maxRetries: policy.maxAttempts - 1,
-				retryBackoffBase: 50,
-				retryBackoffMax: 400,
+				retryBackoffBase: policy.backoffBaseMs,
+				retryBackoffMax: policy.backoffMaxMs,
 				timeout: policy.timeoutMs,
 				run: async (s) => runAttempt(s.db as unknown as Db, workflowId, faults, name, body),
 			} as Parameters<typeof ctx.tryStep<T>>[0]);
@@ -265,12 +291,22 @@ export const researchWorkflow = actor({
 
 		const processed = await stage("process", async ({ attempt, db: database }) => {
 			const toolFault = faults.tool?.attempts.includes(attempt) ? faults.tool.kind : undefined;
+			const crashPoint = faults.crash?.attempts.includes(attempt) ? faults.crash.point : undefined;
+			const supplement = faults.toolInputPaddingBytes ? supplementText(faults.toolInputPaddingBytes) : undefined;
 			const { findings, report } = await runExtractFindings(
-				{ queries: plan.value.queries, sourceIds: retrieved.value.sources.map((source) => source.id) },
-				{ fault: toolFault },
+				{ queries: plan.value.queries, sourceIds: retrieved.value.sources.map((source) => source.id), supplement },
+				{
+					fault: toolFault,
+					onHostCall: async (count) => {
+						// The guest is suspended inside the VM waiting for this call.
+						if (count === 1 && crashPoint === "during_tool") {
+							await crashProcess(database, workflowId, "process", attempt, "during_tool (agentOS VM active)");
+						}
+					},
+				},
 			);
 			await recordEvent(database, workflowId, { stage: "process", attempt, type: "tool_executed", outcome: report.outcome, data: report });
-			if (faults.crash?.point === "after_tool_before_checkpoint" && faults.crash.attempts.includes(attempt)) {
+			if (crashPoint === "after_tool_before_checkpoint") {
 				await crashProcess(database, workflowId, "process", attempt, "after_tool_before_checkpoint");
 			}
 			return findings;
@@ -288,9 +324,10 @@ export const researchWorkflow = actor({
 			const key = publishKey(workflowId);
 			const document = { workflowId, destination: task.destination, report: report.value };
 
-			// Reconcile first: a previous attempt may have published and then lost its
-			// result (uncertain failure or crash before the step checkpoint).
-			const existing = publisher.lookup(key);
+			// Reconcile first: a previous attempt may have published and then lost the
+			// answer (uncertain response, dropped connection, or a crash before the
+			// step checkpoint). The publisher's record is the source of truth.
+			const existing = await publisher.lookup(key);
 			if (existing) {
 				if (existing.payloadSha256 !== payloadSha256(document)) {
 					throw terminal("publish_conflict", `operation ${key} exists with a different payload`);
@@ -299,14 +336,15 @@ export const researchWorkflow = actor({
 					stage: "publish",
 					attempt,
 					type: "publish_reconciled",
-					recovery: "existing operation record found; reusing its receipt without a new publish request",
+					recovery: "existing operation record found in the publisher; reusing its receipt without a new publish request",
 					data: { receiptId: existing.receiptId },
 				});
 				return { receiptId: existing.receiptId, reconciled: true, deduplicated: false };
 			}
 
-			if (attempt === 1 && faults.publisher?.length) publisher.injectFaults(key, faults.publisher);
-			const result = publisher.publish({ idempotencyKey: key, destination: task.destination, document });
+			if (attempt === 1 && faults.publisher?.length) await publisher.injectFaults(key, faults.publisher);
+			await recordEvent(database, workflowId, { stage: "publish", attempt, type: "publish_requested", data: { idempotencyKey: key } });
+			const result = await publisher.publish({ idempotencyKey: key, destination: task.destination, document });
 			await recordEvent(database, workflowId, { stage: "publish", attempt, type: "publish_committed", data: { receiptId: result.record.receiptId, deduplicated: result.deduplicated } });
 			if (faults.crash?.point === "after_publish_commit" && faults.crash.attempts.includes(attempt)) {
 				await crashProcess(database, workflowId, "publish", attempt, "after_publish_commit");
@@ -332,6 +370,7 @@ export const researchWorkflow = actor({
 			return {
 				workflowId: input?.workflowId,
 				task: input?.task,
+				faults: input?.faults ?? null,
 				status: (await getMeta<WorkflowStatus>(c.db, "status")) ?? "running",
 				createdAt: await getMeta<string>(c.db, "createdAt"),
 				result: (await getMeta<unknown>(c.db, "result")) ?? null,
@@ -369,5 +408,11 @@ export const researchWorkflow = actor({
 		},
 	},
 });
+
+/** Deterministic filler built from the fixture corpus (large-argument scenario). */
+function supplementText(bytes: number): string {
+	const base = catalog().map((entry) => entry.title).join(". ") + ". ";
+	return base.repeat(Math.ceil(bytes / base.length)).slice(0, bytes);
+}
 
 export const taskSha256 = (task: Task) => createHash("sha256").update(JSON.stringify(task)).digest("hex");

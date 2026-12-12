@@ -13,7 +13,7 @@ export type Responder = (input: unknown, key: string) => unknown;
 export interface ModelFaultRule {
 	operation: string;
 	attempts: number[];
-	kind: "transient" | "invalid_output";
+	kind: "transient" | "invalid_output" | "stream_interrupt";
 }
 
 export interface DeterministicModelOptions {
@@ -80,7 +80,15 @@ export class DeterministicModelProvider implements ModelProvider {
 
 		let chunks = 0;
 		let text = "";
+		const interruptAfter = fault?.kind === "stream_interrupt" ? Math.max(1, Math.floor(raw.length / this.#options.chunkSize / 2)) : Number.POSITIVE_INFINITY;
 		for (let offset = 0; offset < raw.length; offset += this.#options.chunkSize) {
+			if (chunks >= interruptAfter) {
+				// The partial text is discarded: a broken stream never yields output.
+				throw retryable(
+					"model_unavailable",
+					`model stream interrupted after ${chunks} chunks (${text.length} of ${raw.length} bytes); partial output discarded`,
+				);
+			}
 			const chunk = raw.slice(offset, offset + this.#options.chunkSize);
 			text += chunk;
 			chunks++;

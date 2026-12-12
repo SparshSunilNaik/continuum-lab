@@ -4,21 +4,21 @@ import { connect, recoverySweep } from "./api/operations.js";
 import { applyRivetEnvironment, loadConfig } from "./config.js";
 import { log } from "./log.js";
 import { createRegistry } from "./registry.js";
-import { closeServices, services } from "./runtime/services.js";
+import { services } from "./runtime/services.js";
 
 /**
  * Worker process: starts the RivetKit registry (which spawns or reuses the
  * local Rivet Engine), hosts the actors, runs the recovery sweep, and
  * optionally serves the local HTTP API.
  */
-export async function runWorker(options: { api: boolean }): Promise<void> {
+export async function runWorker(options: { api: boolean; processStartedAtMs?: number }): Promise<void> {
 	const config = loadConfig();
 	applyRivetEnvironment(config);
 	services();
 	const registry = createRegistry(config);
 	const startedAt = performance.now();
 	await registry.startAndWait();
-	log("worker_ready", { endpoint: config.endpoint, dataDir: config.dataDir, startMs: Math.round(performance.now() - startedAt), faultsEnabled: config.faultsEnabled });
+	log("worker_ready", { processStartedAtMs: options.processStartedAtMs, endpoint: config.endpoint, dataDir: config.dataDir, startMs: Math.round(performance.now() - startedAt), faultsEnabled: config.faultsEnabled });
 
 	const client = connect(config);
 	let api: Server | undefined;
@@ -32,7 +32,6 @@ export async function runWorker(options: { api: boolean }): Promise<void> {
 		api?.close();
 		await client.dispose().catch((error) => log("client_dispose_failed", { error: String(error) }));
 		await registry.shutdown();
-		closeServices();
 		log("worker_stopped", { signal });
 		process.exit(0);
 	};

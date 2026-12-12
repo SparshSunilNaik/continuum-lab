@@ -1,6 +1,15 @@
 node_modules/
 dist/
-.continuum/
-.env
-*.log
 coverage/
+# Runtime state: RivetKit engine storage, publisher SQLite, supervisor run directory, logs
+.continuum/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+# Local measurement and browser artefacts
+recovery-trials*.jsonl*
+test-results/
+playwright-report/
+.env
+.DS_Store

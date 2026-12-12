@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createClient } from "rivetkit/client";
 import type { ContinuumConfig } from "../config.js";
 import { log } from "../log.js";
-import { PublisherService } from "../publisher/publisher.js";
+import { PublisherClient } from "../publisher/client.js";
 import type { ContinuumRegistry } from "../registry.js";
 import { TaskSchema } from "../workflow/domain.js";
 import { FaultPlanSchema, type FaultPlan } from "../workflow/faults.js";
@@ -101,34 +101,53 @@ export async function getStageOutput(client: ContinuumClient, workflowId: string
 	return (await knownWorkflow(client, workflowId)).stageOutput(stage);
 }
 
-/** Reads the publisher's own store; it is the source of truth for external effects. */
-export function getOperations(config: ContinuumConfig, idempotencyKey?: string) {
-	const publisher = new PublisherService(config.publisherDbPath);
-	try {
-		return { operations: publisher.listOperations(), requests: publisher.listRequests(idempotencyKey) };
-	} finally {
-		publisher.close();
-	}
+/** Asks the publisher process; its store is the source of truth for external effects. */
+export async function getOperations(config: ContinuumConfig, idempotencyKey?: string) {
+	const publisher = new PublisherClient(config.publisherUrl, config.publisherTimeoutMs);
+	const [operations, requests] = await Promise.all([publisher.listOperations(), publisher.listRequests(idempotencyKey)]);
+	return { operations, requests };
 }
 
 /**
  * Recovery sweep, run by a worker after it starts. RivetKit resumes an actor's
- * workflow when the actor wakes, and a request wakes it, so every indexed
- * workflow is touched once. Creating a missing actor from the index covers a
- * crash between registration and actor creation.
+ * workflow when the actor wakes, and only a request wakes it: after a worker
+ * crash the engine ends the dead worker's actor epochs (~12 s) but does not
+ * restart an actor until a request arrives. A single attempt would time out
+ * before that, so each workflow is retried until it answers (bounded), which
+ * keeps a request outstanding and makes recovery independent of any client.
+ * Creating a missing actor from the index covers a crash between registration
+ * and actor creation.
  */
-export async function recoverySweep(client: ContinuumClient) {
-	const entries = await index(client).list();
-	const results = [];
-	for (const entry of entries) {
-		const started = performance.now();
+export async function recoverySweep(client: ContinuumClient, deadlineMs = 120_000) {
+	const started = performance.now();
+	let entries: Awaited<ReturnType<ReturnType<typeof index>["list"]>> = [];
+	for (;;) {
 		try {
-			const status = await ensureWorkflowActor(client, entry).status();
-			results.push({ workflowId: entry.workflowId, status: status.status, wakeMs: Math.round(performance.now() - started) });
+			entries = await index(client).list();
+			break;
 		} catch (error) {
-			results.push({ workflowId: entry.workflowId, status: "unreachable", error: String(error) });
+			if (performance.now() - started > deadlineMs) {
+				log("recovery_sweep_failed", { stage: "index", error: String(error) });
+				return [];
+			}
+			await new Promise((resolve) => setTimeout(resolve, 250));
 		}
 	}
+	const results = await Promise.all(
+		entries.map(async (entry) => {
+			let attempts = 0;
+			for (;;) {
+				attempts++;
+				try {
+					const status = await ensureWorkflowActor(client, entry).status();
+					return { workflowId: entry.workflowId, status: status.status, attempts, wakeMs: Math.round(performance.now() - started) };
+				} catch (error) {
+					if (performance.now() - started > deadlineMs) return { workflowId: entry.workflowId, status: "unreachable", attempts, error: String(error) };
+					await new Promise((resolve) => setTimeout(resolve, 250));
+				}
+			}
+		}),
+	);
 	log("recovery_sweep", { workflows: results.length, unfinished: results.filter((r) => r.status === "running").length, results });
 	return results;
 }
@@ -148,10 +167,10 @@ export async function health(config: ContinuumConfig, client: ContinuumClient) {
 		checks.workflowIndex = { ok: false, detail: String(error) };
 	}
 	try {
-		const { operations } = getOperations(config);
-		checks.publisher = { ok: true, detail: `${operations.length} operations at ${config.publisherDbPath}` };
+		const publisher = await new PublisherClient(config.publisherUrl, config.publisherTimeoutMs).health();
+		checks.publisher = { ok: publisher.ok, detail: `pid ${publisher.pid}, ${publisher.operations} operations at ${publisher.dbPath}` };
 	} catch (error) {
-		checks.publisher = { ok: false, detail: String(error) };
+		checks.publisher = { ok: false, detail: `${config.publisherUrl}: ${String(error)}` };
 	}
 	return { ok: Object.values(checks).every((check) => check.ok), checks };
 }

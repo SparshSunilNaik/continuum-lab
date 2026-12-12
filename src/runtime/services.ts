@@ -1,20 +1,12 @@
 import { loadConfig, type ContinuumConfig } from "../config.js";
-import { PublisherService } from "../publisher/publisher.js";
+import { PublisherClient } from "../publisher/client.js";
 
-/**
- * Process-wide services used by workflow steps running in this worker.
- * The publisher is opened lazily and owns its own SQLite file.
- */
+/** Process-wide services used by workflow steps running in this worker. */
 let config: ContinuumConfig | undefined;
-let publisher: PublisherService | undefined;
+let publisher: PublisherClient | undefined;
 
-export function services(): { config: ContinuumConfig; publisher: PublisherService } {
+export function services(): { config: ContinuumConfig; publisher: PublisherClient } {
 	config ??= loadConfig();
-	publisher ??= new PublisherService(config.publisherDbPath);
+	publisher ??= new PublisherClient(config.publisherUrl, config.publisherTimeoutMs);
 	return { config, publisher };
-}
-
-export function closeServices(): void {
-	publisher?.close();
-	publisher = undefined;
 }

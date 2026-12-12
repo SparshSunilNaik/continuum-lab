@@ -9,6 +9,12 @@ export interface ContinuumConfig {
 	/** RivetKit stores its engine data here (RIVETKIT_STORAGE_PATH). */
 	rivetStoragePath: string;
 	publisherDbPath: string;
+	publisherPort: number;
+	publisherUrl: string;
+	/** How long the worker waits for a publisher response before treating the outcome as uncertain. */
+	publisherTimeoutMs: number;
+	/** Run metadata (pids, ownership records, lifecycle log) for the supervisor. */
+	runDir: string;
 	engineHost: string;
 	enginePort: number;
 	endpoint: string;
@@ -31,10 +37,15 @@ export function loadConfig(): ContinuumConfig {
 	const dataDir = resolve(process.env.CONTINUUM_DATA_DIR ?? ".continuum/data");
 	const engineHost = "127.0.0.1";
 	const enginePort = int("CONTINUUM_ENGINE_PORT", 6460);
+	const publisherPort = int("CONTINUUM_PUBLISHER_PORT", 4581);
 	return {
 		dataDir,
 		rivetStoragePath: resolve(dataDir, "rivet"),
 		publisherDbPath: resolve(dataDir, "publisher.sqlite"),
+		publisherPort,
+		publisherUrl: `http://127.0.0.1:${publisherPort}`,
+		publisherTimeoutMs: int("CONTINUUM_PUBLISHER_TIMEOUT_MS", 3_000),
+		runDir: resolve(dataDir, "run"),
 		engineHost,
 		enginePort,
 		endpoint: `http://${engineHost}:${enginePort}`,

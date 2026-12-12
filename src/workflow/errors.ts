@@ -10,6 +10,7 @@ export type ErrorCategory =
 	| "tool_timeout"
 	| "invalid_input"
 	| "publish_unavailable"
+	| "publish_uncertain"
 	| "publish_conflict"
 	| "internal";
 
