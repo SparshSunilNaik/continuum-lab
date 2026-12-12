@@ -15,7 +15,7 @@ Verified on 2026-12-12. Every version is pinned exactly in `package.json` and
 | `zod` | 4.6.7 | MIT | |
 | `@fontsource-variable/plus-jakarta-sans`, `geist-mono` | 5.3.1 | OFL-1.1 | Dashboard fonts, served locally |
 | `playwright` (dev) | 1.66.0 | Apache-2.0 | Browser acceptance tests |
-| Node.js | 26.15.0 (macOS); 24.x (Linux CI) | | RivetKit requires `^22.20.0 \|\| >=24.5.0`; `node:sqlite` is built in |
+| Node.js | 26.15.0 (macOS; the only tested platform) | | RivetKit requires `^22.20.0 \|\| >=24.5.0`; `node:sqlite` is built in |
 
 **Package selection:**
 - `@rivet-dev/agentos` `latest` is the client for agentOS's hosted Rust actor,
@@ -54,40 +54,45 @@ Source paths are relative to `rivetkit-typescript/packages/` (or `engine/package
 
 ## Findings
 
-### 1. A step that failed with `CriticalError` is re-executed when the actor restarts (confirmed)
+### 1. A step that failed with `CriticalError` is re-executed when the workflow re-runs (classification A, not reported)
 
-- **Version:** `@rivetkit/workflow-engine` 3.1.3 (`v3.1.3`; `main` has no newer
-  engine commits as of 2026-12-12).
-- **Observed:** a step whose callback threw `CriticalError` on attempt 1, inside
-  `ctx.tryStep({ maxRetries: 3 })`, ran again after the actor restarted. A
-  graceful worker restart is enough; no crash is needed. The workflow had
-  recorded the failure in a later step, and its `run` function had returned.
-- **Minimal reproduction:** [`spikes/rivet-critical-replay.ts`](../spikes/rivet-critical-replay.ts),
-  about 50 lines, independent of Continuum's code:
-
-  ```
-  before restart: [critical-step-body @31725, record-failure @31725]
-  after restart:  [critical-step-body @31725, record-failure @31725, critical-step-body @31765]
-  ```
-
-- **Cause (source):** when `executeStep` replays an existing entry, it returns
-  the recorded output only if `status === "completed"`. Otherwise it treats the
-  step as failed-and-retryable unless `metadata.attempts > maxRetries`, and
-  never checks for the `exhausted` status that a `CriticalError` sets
-  (`workflow-engine/src/context.ts`, `executeStep`, replay branch). A critical
-  failure on attempt 1 with `maxRetries ≥ 1` is therefore retried on every
-  wake, until the attempts exceed `maxRetries`.
-- **Why it matters:** `CriticalError` is documented as not retried. A terminal
-  failure that caused a side effect (Continuum's K scenario runs a VM tool) will
-  cause it again after any restart.
-- **Status:** I searched rivet-dev/rivet issues and found no report. Not
-  reported upstream, as the session rules require.
-- **Continuum's mitigation:** before running a stage, `runAttempt()` checks the
-  stage's durable status. A stage already recorded as `failed` emits
-  `terminal_failure_replay_blocked` and is not re-executed. Covered by
+- **Versions:** `@rivetkit/workflow-engine` and `rivetkit` 3.1.3. This is npm's
+  current stable release, and `main` is still `v3.1.3`. Node 26.15.0, macOS
+  arm64. Linux was not tested.
+- **Documented intent:**
+  - `workflow-engine/docs/retries.md`: "Use `CriticalError` … for failures that
+    should not retry."
+  - Re-running an exhausted step needs `handle.recover()`.
+  - Upstream test "should not retry CriticalError" covers one run only. The
+    only rerun test uses `maxRetries: 0`.
+- **Cause (source):** on replay, `executeStep` returns a recorded result only
+  for `completed` entries. Otherwise it re-executes unless
+  `attempts > maxRetries`, ignoring the `exhausted` status a `CriticalError`
+  sets.
+- **Engine-level reproduction:**
+  [`spikes/workflow-engine-critical-rerun.mjs`](../spikes/workflow-engine-critical-rerun.mjs).
+  It re-runs the workflow on the same `InMemoryDriver`, the pattern of
+  upstream's own rerun test.
+  - `ctx.step` + `CriticalError` with default `maxRetries`: **3 executions in 3
+    runs**.
+  - With `maxRetries: 0`: 1 execution.
+  - Identical in 5/5 repeats.
+- **RivetKit-level reproduction:**
+  [`spikes/rivet-critical-replay.ts`](../spikes/rivet-critical-replay.ts) with
+  [`spikes/critical-replay-trials.ts`](../spikes/critical-replay-trials.ts).
+  - Clean worker shutdown, then a new worker: **5/5** re-executed.
+  - SIGKILL, then a new worker: **5/5** re-executed.
+  - The failure was recorded exactly once in every trial.
+- **Not application misuse:** only documented APIs, used as documented.
+- **Classification: A**, a confirmed violation of the intended "should not
+  retry" contract. Caveat: no document explicitly promises that terminal
+  failure persists across restarts.
+- **Upstream search:** no existing issue. PR #5010 ("only commit step state
+  after success") touched this code path. Nothing has been posted upstream; a
+  draft report is in the Session 08 report.
+- **Continuum's guard:** a stage recorded as `failed` emits
+  `terminal_failure_replay_blocked` and is not re-executed. Tested in
   `chaos: a terminally failed stage is not re-executed…`.
-- **Discovery:** the dashboard's expected-versus-observed check for K showed
-  "process attempts: expected 1, observed 2" after a supervisor restart.
 
 ### 2. Recovery latency after a worker crash is fixed by engine constants (explained, not a defect)
 

@@ -62,31 +62,48 @@ Environment: macOS 27.2.1 (Darwin 27.2.0) arm64, Node 26.15.0, pnpm 10.13.1,
   global rule (the dashboard has no decorative motion); forced-colours mode;
   screen-reader announcements.
 
+## Final local acceptance (Session 08)
+
+Performed from a **fresh clone** of the repository with `pnpm install
+--frozen-lockfile`:
+
+| Check | Result |
+|---|---|
+| `pnpm demo` starts supervisor, publisher, worker and engine | pass (`pnpm status` lists all four, alive) |
+| Dashboard loads; empty states on a fresh data directory | pass: overview, workflows, laboratory and publisher each show their empty state |
+| Normal workflow completes | pass (0.5 s) |
+| Post-publish worker crash recovers | pass: the worker was SIGKILLed at +1.6 s, replaced at +2.0 s, and the workflow completed at +14.6 s; 5/5 checks |
+| The publisher keeps its operation record; the recovered workflow reuses the receipt | pass: the workflow's `receiptId` equals the publisher's single record (`request_count` 1, requests `["created"]`); history shows `publish_committed` and `injected_crash` in worker 12565, then `publish_reconciled` in worker 13109 |
+| Dashboard metrics match persisted records | pass: the dashboard, the CLI's actor reads and a direct read of `publisher.sqlite` agree (2 workflows, 2 operations, 2 `created`) |
+| All 13 scenarios | 13/13 matched |
+| `pnpm down` stops only owned processes and frees the ports | pass: all 4 owned pids gone, an unrelated process left running, ports 4580/4581/6460/6461/6470 free, no Continuum process remaining |
+| Recovery with no dashboard or client polling | pass (`chaos: recovery needs no client`) |
+| Keyboard and accessibility review | pass: skip link first and visible on focus; Tab order is skip link, five navigation links, appearance toggle; 2 px focus ring with a 2 px gap; no unlabelled controls; every status has a word; `lang="en"`; one `h1` per view |
+| Responsive layout | 1440, 834 and 390 px inspected in dark and light (Session 07, unchanged code) |
+
 ## Linux (CI)
 
-`.github/workflows/ci.yml` runs on `ubuntu-latest` with Node 24 and pnpm
-10.13.1, with a 40-minute bound. It covers:
+`.github/workflows/ci.yml` uses Actions pinned to full commit SHAs,
+`contents: read` permissions, `persist-credentials: false` and a manual
+trigger. It runs on `ubuntu-latest` with Node 24 and pnpm 10.13.1, with a
+40-minute bound, and covers:
 - recording the environment;
 - a frozen install;
-- static and type checks of the server and dashboard;
+- static and type checks;
 - installing Playwright's Chromium;
-- unit tests;
-- integration, end-to-end, chaos, supervisor and browser tests;
+- unit, integration, end-to-end, chaos, supervisor and browser tests;
 - 5 recovery trials per scenario;
-- a check that fails the job if any Continuum-owned process
-  (`rivet-engine`, `agentos-native-sidecar`, `rivet-services`, `src/cli.ts`)
-  survives;
-- an artefact upload of the evidence.
+- a check that fails if any Continuum-owned process survives;
+- an artefact upload.
 
-**Status: not run.** The repository is private, and the account's Actions usage
-couldn't be read (the gh token lacks the `user` scope). The owner chose not to
-start a run in Session 07, so the workflow is `workflow_dispatch` only and
-nothing triggers automatically. To run it: `gh workflow run ci -R
-SparshSunilNaik/continuum-lab`. The lockfile already resolves the Linux native
-packages (`@rivetkit/engine-cli-linux-x64-musl`,
-`@rivet-dev/agentos-runtime-sidecar-linux-x64-gnu`).
+**Status: not run. Linux is not validated.** The account's Actions usage could
+not be checked (the gh token lacks the `user` scope), and the owner chose not to
+start a run, to avoid any cost uncertainty. No local Linux environment
+(container runtime) was available either. To run it:
+`gh workflow run ci -R SparshSunilNaik/continuum-lab`.
 
-**Expected Linux differences, to verify when it runs.** The engine's
-parent-death signal is Linux-only, so a SIGKILLed worker may not leave an
-orphaned engine on Linux the way it does on macOS. The supervisor handles both
+The lockfile resolves the Linux native packages (x64 and arm64) for the engine
+CLI, RivetKit's native module and the agentOS sidecar. **Expected difference,
+to verify:** the engine's parent-death signal is Linux-only, so a SIGKILLed
+worker may not leave an orphaned engine on Linux. The supervisor handles both
 cases.

@@ -58,8 +58,10 @@ Continuum is a local reliability laboratory. It is not production-ready.
 
 ## Platform and environment
 
-- **Platforms.** macOS arm64 (Node 26) and Linux x64 (Node 24, CI) are tested.
-  Windows is unsupported by RivetKit's native binaries.
+- **Only macOS arm64 is tested** (Node 26.15.0). **Linux is not validated:**
+  the CI workflow exists but has not been run (VALIDATION.md). The upstream
+  native binaries exist for Linux x64 and arm64. Windows is unsupported by
+  RivetKit's native binaries.
 - **Orphaned engine on macOS.** A worker SIGKILL leaves the engine running; the
   supervisor records and reuses or stops it.
 - **Fixed ports.** Development uses 4580, 4581 and 6460–6470. Each test suite
