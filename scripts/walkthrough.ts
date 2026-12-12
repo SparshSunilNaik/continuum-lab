@@ -13,7 +13,7 @@ import { publishKey } from "../src/actors/research-workflow.js";
 import type { FaultPlan } from "../src/workflow/faults.js";
 import { Lab, waitFor } from "../tests/support/harness.js";
 
-const lab = new Lab({ enginePort: Number(process.env.DEMO_ENGINE_PORT ?? 6540), apiPort: Number(process.env.DEMO_API_PORT ?? 4599) });
+const lab = new Lab({ enginePort: Number(process.env.DEMO_ENGINE_PORT ?? 6740), apiPort: Number(process.env.DEMO_API_PORT ?? 4599) });
 const say = (line = "") => process.stdout.write(`${line}\n`);
 const task = (topic: string) => ({ topic, question: "How do idempotency keys keep retries safe after a crash?", destination: "team-wiki" });
 
@@ -67,7 +67,7 @@ async function main() {
 		const exit = await crashing.exited;
 		say(`  worker pid ${crashing.pid} exited with signal ${exit.signal}`);
 		const key = publishKey("demo-crash");
-		say(`  publisher record for ${key} before restart: ${JSON.stringify(getOperations(lab.config, key).operations.filter((o) => o.idempotencyKey === key).map((o) => o.receiptId))}`);
+		say(`  publisher record for ${key} before restart: ${JSON.stringify((await getOperations(lab.config, key)).operations.filter((o) => o.idempotencyKey === key).map((o) => o.receiptId))}`);
 		worker = await lab.startWorker();
 		const readyAt = performance.now();
 		say(`  new worker started (pid ${worker.pid}); recovery sweep wakes unfinished workflows`);
@@ -82,11 +82,11 @@ async function main() {
 		say(`  recovery sweep: ${JSON.stringify(sweep?.results?.map((r: { workflowId: string; status: string; wakeMs: number }) => `${r.workflowId}=${r.status}@${r.wakeMs}ms`))}`);
 		say(`  status=${f.status} receipt=${(f.result as { receiptId: string }).receiptId}`);
 		await timeline("demo-crash");
-		const ops = getOperations(lab.config, key);
+		const ops = (await getOperations(lab.config, key));
 		say(`  publisher requests for ${key}: ${JSON.stringify(ops.requests.map((r) => r.outcome))}, requestCount=${ops.operations.find((o) => o.idempotencyKey === key)?.requestCount}`);
 
 		say("\npublisher operation records:");
-		for (const op of getOperations(lab.config).operations) say(`  ${op.idempotencyKey} -> ${op.receiptId} (requests: ${op.requestCount})`);
+		for (const op of (await getOperations(lab.config)).operations) say(`  ${op.idempotencyKey} -> ${op.receiptId} (requests: ${op.requestCount})`);
 	} finally {
 		await client.dispose();
 		await lab.cleanup();
