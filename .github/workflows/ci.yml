@@ -1,0 +1,80 @@
+name: ci
+
+# Manual only. Runs on a private repository consume Actions minutes, so nothing
+# triggers automatically; start it from the Actions tab or `gh workflow run ci`.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Explicit bash runs with -eo pipefail, so `cmd | tee log` fails when cmd fails.
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux (ubuntu-latest, Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CI: "true"
+      RIVET_LOG_LEVEL: warn
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.13.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Record environment
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          { head -4 /etc/os-release; uname -srm; nproc; node --version; pnpm --version; } | tee "$RUNNER_TEMP/evidence/environment.txt"
+
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Static analysis and type checks (server and dashboard)
+        run: |
+          pnpm typecheck
+          pnpm typecheck:dashboard
+          node --check dashboard/app.js
+
+      - name: Install browser for acceptance tests
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Unit tests
+        run: pnpm test:unit 2>&1 | tee "$RUNNER_TEMP/evidence/unit.log"
+
+      - name: Integration, end-to-end, chaos, supervisor and browser tests
+        run: pnpm vitest run --reporter=verbose tests/tool.test.ts tests/api.test.ts tests/publisher-process.test.ts tests/e2e.test.ts tests/chaos.test.ts tests/supervisor.test.ts 2>&1 | tee "$RUNNER_TEMP/evidence/integration.log"
+
+      - name: Recovery-latency trials (5 per scenario)
+        run: |
+          for scenario in self_crash_after_publish external_kill_mid_stage full_restart; do
+            TRIALS_OUT="$RUNNER_TEMP/evidence/trials-$scenario.jsonl" node --import tsx scripts/recovery-trials.ts "$scenario" 5 2>/dev/null
+          done
+
+      - name: No Continuum-owned process may survive
+        if: always()
+        run: |
+          sleep 2
+          left=$(pgrep -fa 'rivet-engine|agentos-native-sidecar|rivet-services|src/cli.ts' || true)
+          echo "remaining: ${left:-none}" | tee "$RUNNER_TEMP/evidence/leftover-processes.txt"
+          test -z "$left"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-evidence
+          path: ${{ runner.temp }}/evidence
+          retention-days: 30

@@ -1,0 +1,27 @@
+Continuum
+Copyright 2026 Sparsh Sunil Naik
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party software
+--------------------
+Continuum does not vendor third-party source code. It depends on the following
+packages, installed from npm at the exact versions in pnpm-lock.yaml:
+
+  rivetkit 3.1.3, @rivetkit/workflow-engine 3.1.3 ........ Apache-2.0 (Rivet Gaming, Inc.)
+  @rivet-dev/agentos-core 0.4.9 (and runtime packages) ... Apache-2.0 (Rivet Gaming, Inc.)
+  zod ...................................................... MIT
+  playwright (development only) ........................... Apache-2.0 (Microsoft Corporation)
+
+The dashboard serves, from their npm packages at run time:
+
+  Plus Jakarta Sans (@fontsource-variable/plus-jakarta-sans)
+    Copyright 2020 The Plus Jakarta Sans Project Authors. SIL Open Font License 1.1.
+  Geist Mono (@fontsource-variable/geist-mono)
+    Copyright 2024 The Geist Project Authors. SIL Open Font License 1.1.
+
+dashboard/signature.css is the token stylesheet of the Signature 1.0 design
+system by the same author, copied into the project as that system intends.
+
+No Rivet or agentOS trademark is used to name or brand this project; it is an
+independent reference application and is not affiliated with Rivet.
