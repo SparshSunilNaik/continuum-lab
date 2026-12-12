@@ -1,0 +1,7 @@
+[
+  { "id": "src-actor-model", "title": "Actor model fundamentals", "tags": ["actors", "concurrency", "state"], "file": "actor-model.md" },
+  { "id": "src-durable-exec", "title": "Durable execution and replay", "tags": ["durability", "workflows", "replay", "recovery"], "file": "durable-execution.md" },
+  { "id": "src-idempotency", "title": "Idempotency keys for external side effects", "tags": ["idempotency", "side-effects", "retries", "recovery"], "file": "idempotency.md" },
+  { "id": "src-isolation", "title": "Isolating untrusted tool execution", "tags": ["isolation", "sandboxing", "tools", "limits"], "file": "isolation.md" },
+  { "id": "src-backoff", "title": "Retry budgets and backoff", "tags": ["retries", "backoff", "failures"], "file": "backoff.md" }
+]
